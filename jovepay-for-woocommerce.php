@@ -3,7 +3,7 @@
  * Plugin Name: JOVEpay for WooCommerce
  * Plugin URI: https://www.jovepay.com/docs/plugins/woocommerce?utm_source=jpwc&utm_medium=plugin-uri
  * Description: Accept crypto with confidence using JOVEpay. Support USDT, USDC, ETH, BNB, LTC, and more—fast, flexible, and built for global commerce.
- * Version: 1.0.0
+ * Version: 1.0.1
  * Author: JOVEpay
  * Author URI: https://www.jovepay.com/
  * License: GPL v2 or later
@@ -28,7 +28,7 @@ if ( ! defined( 'JPWC_PLUGIN_FILE' ) ) {
 }
 
 if ( ! defined( 'JPWC_VERSION' ) ) {
-    define( 'JPWC_VERSION', '1.0.0' );
+    define( 'JPWC_VERSION', '1.0.1' );
 }
 
 if ( ! defined( 'JPWC_PLUGIN_URL' ) ) {

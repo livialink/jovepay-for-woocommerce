@@ -2,8 +2,8 @@
 Contributors: jovepay
 Tags: woocommerce, cryptocurrency, bitcoin, ethereum, payments
 Requires at least: 6.0
-Tested up to: 7.1
-Stable tag: 1.0.0
+Tested up to: 7.2
+Stable tag: 1.0.1
 Requires PHP: 7.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -151,10 +151,20 @@ This uses `@wordpress/scripts` and `@woocommerce/dependency-extraction-webpack-p
 
 == Changelog ==
 
+= 1.0.1 =
+* Security: payment notifications are refused when the IPN secret is blank
+* Security: a notification must match the order's payment method, currency and amount
+* JOVEpay is hidden at checkout until both the API key and IPN secret are set. Check both before updating
+* Testnet payments are refused when the shop is in live mode
+* Checkout parameters are now signed with your IPN secret, so changes made in the customer's browser can be detected
+
 = 1.0.0 =
 * Initial release.
 
 == Upgrade Notice ==
+
+= 1.0.1 =
+Security release. Set your API key and IPN secret first: JOVEpay is hidden at checkout until both are set.
 
 = 1.0.0 =
 Initial release of JOVEpay for WooCommerce.

@@ -246,6 +246,41 @@ class JPWC_Gateway extends WC_Payment_Gateway
             WC_Admin_Settings::add_error(esc_html__('Error: API Key is required.', 'jovepay-for-woocommerce'));
             return false;
         }
+
+        if ($this->get_ipn_secret() === '') {
+            WC_Admin_Settings::add_error(esc_html__('Error: IPN Secret Key is required. JOVEpay is hidden at checkout until it is set.', 'jovepay-for-woocommerce'));
+            return false;
+        }
+    }
+
+    /**
+     * IPN secret used to authenticate payment notifications.
+     *
+     * @return string Empty string when not configured.
+     */
+    private function get_ipn_secret()
+    {
+        return trim((string) $this->get_option('ipn_key'));
+    }
+
+    /**
+     * Whether the API key or IPN secret still has to be entered.
+     *
+     * @return bool
+     */
+    public function needs_setup()
+    {
+        return trim((string) $this->get_option('api_key')) === '' || $this->get_ipn_secret() === '';
+    }
+
+    /**
+     * Hide the gateway at checkout until payments can be verified.
+     *
+     * @return bool
+     */
+    public function is_available()
+    {
+        return !$this->needs_setup() && parent::is_available();
     }
 
     /**
@@ -299,6 +334,10 @@ class JPWC_Gateway extends WC_Payment_Gateway
 
         $parameters['products'] = $items;
         $parameters = apply_filters('jpwc_checkout_parameters', $parameters);
+        // Two decimals, as on the pay page, so that the API can rebuild the signed text.
+        $parameters['priceAmount'] = number_format((float) $parameters['priceAmount'], 2, '.', '');
+        $parameters['apiKey'] = $api_key;
+        $parameters['sig'] = $this->sign_checkout_parameters($parameters);
 
         $locale = get_locale();
         $language = strtolower(substr($locale, 0, 2));
@@ -313,6 +352,28 @@ class JPWC_Gateway extends WC_Payment_Gateway
     }
 
     /**
+     * Signs the checkout parameters, so that a change made in the customer's
+     * browser can be detected: HMAC-SHA256, keyed with the IPN secret, of
+     * dataSource|apiKey|isTestnet|orderId|priceCurrency|priceAmount exactly as sent.
+     * isTestnet is written as "true" or "false".
+     *
+     * @param array $params Checkout parameters.
+     * @return string
+     * @since 1.0.1
+     */
+    private function sign_checkout_parameters(array $params)
+    {
+        return hash_hmac('sha256', implode('|', [
+            $params['dataSource'],
+            trim((string) $params['apiKey']),
+            $params['isTestnet'] ? 'true' : 'false',
+            $params['orderId'],
+            $params['priceCurrency'],
+            $params['priceAmount'],
+        ]), $this->get_ipn_secret());
+    }
+
+    /**
      * Validates the IPN request signature.
      *
      * @param string $raw_request Raw request body.
@@ -322,6 +383,13 @@ class JPWC_Gateway extends WC_Payment_Gateway
      */
     private function checkIpnRequestIsValid($raw_request): bool
     {
+        // An empty key would let anyone compute a valid signature.
+        $secret = $this->get_ipn_secret();
+        if ($secret === '') {
+            wc_get_logger()->error('JOVEpay IPN refused: IPN Secret Key is not configured');
+            return false;
+        }
+
         // Get the signature from the headers
         $signature = isset($_SERVER['HTTP_X_JOVEPAY_SIG'])
             ? sanitize_text_field(wp_unslash($_SERVER['HTTP_X_JOVEPAY_SIG']))
@@ -338,7 +406,6 @@ class JPWC_Gateway extends WC_Payment_Gateway
         }
 
         // Compute HMAC with your secret key
-        $secret = $this->get_option('ipn_key');
         $hmac = hash_hmac('sha256', $raw_request, $secret);
 
         // Compare HMAC with header signature securely
@@ -348,6 +415,42 @@ class JPWC_Gateway extends WC_Payment_Gateway
         }
 
         return true;
+    }
+
+    /**
+     * Compare a signed IPN with the order it refers to.
+     *
+     * The signature proves who sent the IPN, not that the payment matches the
+     * order: checkout parameters pass through the customer's browser.
+     *
+     * @param array    $request IPN payload.
+     * @param WC_Order $order   Order.
+     * @return string Reason for the mismatch, or an empty string when it matches.
+     */
+    private function get_payment_mismatch($request, $order)
+    {
+        if ($order->get_payment_method() !== $this->id) {
+            return 'order does not use JOVEpay';
+        }
+
+        $is_testnet = isset($request['isTestnet']) && filter_var($request['isTestnet'], FILTER_VALIDATE_BOOLEAN);
+        if ($is_testnet && $this->get_option('isTestnet') !== 'yes') {
+            return 'testnet payment, but the gateway is live';
+        }
+
+        $currency = isset($request['priceCurrency']) && is_string($request['priceCurrency']) ? $request['priceCurrency'] : '';
+        if ($currency === '' || strtoupper($currency) !== strtoupper($order->get_currency())) {
+            return 'currency does not match';
+        }
+
+        $amount = isset($request['priceAmount']) && is_numeric($request['priceAmount']) ? (float) $request['priceAmount'] : 0.0;
+        $total = (float) $order->get_total();
+        // The pay page rounds to two decimals, so allow half a cent, up to 1% of the total.
+        if ($amount + min(0.0051, $total * 0.01) < $total) {
+            return 'amount is less than the order total';
+        }
+
+        return '';
     }
 
     /**
@@ -367,7 +470,7 @@ class JPWC_Gateway extends WC_Payment_Gateway
         $request = json_decode($raw_request, true);
 
         // Invalid Call, Order ID doesn't exist.
-        if (!is_array($request) || !array_key_exists('orderId', $request)) {
+        if (!is_array($request) || !isset($request['orderId'], $request['paymentStatus']) || !is_scalar($request['orderId'])) {
             wp_send_json_error(['message' => 'Invalid Call'], 400);
         }
 
@@ -382,6 +485,13 @@ class JPWC_Gateway extends WC_Payment_Gateway
         if (!$order) {
             wp_send_json_error(['message' => 'Order not found'], 400);
         }
+
+        $mismatch = $this->get_payment_mismatch($request, $order);
+        if ($mismatch !== '') {
+            wc_get_logger()->error('JOVEpay IPN refused for order ' . $order_id . ': ' . $mismatch);
+            wp_send_json_error(['message' => 'Payment does not match order'], 400);
+        }
+
         // completed order can be refunded.
         $hasReceivedPayment = $order->has_status(array('completed', 'processing'));
         if(($hasReceivedPayment && $request['paymentStatus'] != 'refunded') || $order->has_status(array('refunded','failed'))) {
@@ -389,6 +499,9 @@ class JPWC_Gateway extends WC_Payment_Gateway
         }
         // finished - the funds have reached your personal address and the payment is finished.
         if (isset($request['paymentStatus']) && $request['paymentStatus'] == 'finished') {
+            if (isset($request['paymentId']) && is_scalar($request['paymentId'])) {
+                $order->set_transaction_id(sanitize_text_field((string) $request['paymentId']));
+            }
             $order->update_status('processing', esc_html__('JOVEpay finished IPN Call.', 'jovepay-for-woocommerce'));
         }
         if (isset($request['paymentStatus']) && $request['paymentStatus'] == 'confirmed') {
